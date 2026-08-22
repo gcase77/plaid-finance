@@ -25,7 +25,7 @@ router.post("/link/token", async (req, res) => {
     const linkTokenRequest: any = {
       user: { client_user_id: userId },
       products: ["transactions"],
-      client_name: "Plaid App",
+      client_name: "Funds ^ Up",
       language: "en",
       country_codes: ["US"],
       transactions: { days_requested: daysRequested }
