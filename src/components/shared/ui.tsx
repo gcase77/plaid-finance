@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 function clampRound(n: number, min: number, max: number, step: number, decimals: number) {
   if (!Number.isFinite(n)) return null;
@@ -167,6 +167,23 @@ export function Popover({ anchor, open, onClose, children, align = "right", widt
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, [open, onClose, anchor]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!open || !el) return;
+    const place = () => {
+      const pad = 12;
+      el.style.transform = "";
+      el.style.maxHeight = `${window.innerHeight - pad * 2}px`;
+      el.style.overflowY = "auto";
+      const r = el.getBoundingClientRect();
+      const dx = r.left < pad ? pad - r.left : Math.min(0, window.innerWidth - pad - r.right);
+      const dy = r.top < pad ? pad - r.top : Math.min(0, window.innerHeight - pad - r.bottom);
+      el.style.transform = `translate(${dx}px, ${dy}px)`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
   if (!open) return null;
   return (
     <div
