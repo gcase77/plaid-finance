@@ -11,7 +11,7 @@ export type DeleteItemResult =
   | { ok: true; plaidRemoved: boolean; plaidError?: string }
   | { ok: false; error: string };
 export type RefreshAccountsResult =
-  | { ok: true; updatedAccounts: number }
+  | { ok: true; updatedAccounts: number; addedAccounts: number }
   | { ok: false; error: string; code?: string };
 export type LinkBankResult =
   | { ok: true }
@@ -203,10 +203,14 @@ export function usePlaidData(userId: string | null, token: string | null): UsePl
 
   const refreshItemAccounts = async (itemId: string): Promise<RefreshAccountsResult> => {
     const res = await fetchWithAuth(`/api/${encodeURIComponent(itemId)}/accounts/refresh`, { method: "POST" });
-    const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; updated_accounts?: number };
+    const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; updated_accounts?: number; added_accounts?: number };
     if (!res.ok) return { ok: false as const, error: data.error || `Refresh failed (${res.status})`, code: data.code };
     await loadItems();
-    return { ok: true as const, updatedAccounts: typeof data.updated_accounts === "number" ? data.updated_accounts : 0 };
+    return {
+      ok: true as const,
+      updatedAccounts: typeof data.updated_accounts === "number" ? data.updated_accounts : 0,
+      addedAccounts: typeof data.added_accounts === "number" ? data.added_accounts : 0
+    };
   };
 
   return {

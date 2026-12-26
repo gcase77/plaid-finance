@@ -277,7 +277,7 @@ export default function MainPage() {
                       const r = await refreshItemAccounts(item.id);
                       setBusyId(null);
                       if (r.ok === false) setFlash({ tone: "warning", text: r.code === "ITEM_LOGIN_REQUIRED" ? `${label} needs to be updated. Click Update to reconnect.` : r.error });
-                      else setFlash({ tone: "info", text: `Refreshed ${r.updatedAccounts} account${r.updatedAccounts !== 1 ? "s" : ""} for ${label}.` });
+                      else setFlash({ tone: "info", text: r.addedAccounts ? `Added ${r.addedAccounts} account${r.addedAccounts !== 1 ? "s" : ""} for ${label}.` : `Refreshed ${r.updatedAccounts} account${r.updatedAccounts !== 1 ? "s" : ""} for ${label}.` });
                     }}>
                       {busyId === item.id ? <span className="spinner" /> : "↻"}
                     </button>

@@ -2,6 +2,7 @@ import express from "express";
 import { logger } from "../logger";
 import { plaid } from "../lib/plaid";
 import { getInstitutionMetadata } from "../lib/institutions";
+import { syncItemAccounts } from "../lib/syncAccounts";
 import {
   getEntitlements,
   paymentRequiredPayload
@@ -37,7 +38,11 @@ router.post("/link/token", async (req, res) => {
       });
       if (!item) return res.status(404).json({ error: "Item not found" });
       if (!item.access_token) return res.status(400).json({ error: "Item access token not found" });
-      const { data } = await plaid.linkTokenCreate({ ...linkBase(userId), access_token: item.access_token });
+      const { data } = await plaid.linkTokenCreate({
+        ...linkBase(userId),
+        access_token: item.access_token,
+        update: { account_selection_enabled: true }
+      });
       logger.log("info", `update-mode link token created for item ${itemId}`);
       return res.json(data);
     }
@@ -65,7 +70,7 @@ router.post("/link/token", async (req, res) => {
 
 router.post("/link/update/complete", async (req, res) => {
   try {
-    const { prisma } = req as unknown as ServerRequest;
+    const { prisma, user } = req as unknown as ServerRequest;
     const itemId = typeof req.body?.itemId === "string" ? req.body.itemId.trim() : "";
     if (!itemId) return res.status(400).json({ error: "itemId required" });
 
@@ -103,29 +108,11 @@ router.post("/link/update/complete", async (req, res) => {
       }
     });
 
-    try {
-      const plaidAccounts = (await plaid.accountsGet({ access_token: item.access_token })).data.accounts;
-      const dbAccounts = await prisma.accounts.findMany({ where: { item_id: itemId }, select: { id: true } });
-      const plaidById = new Map(plaidAccounts.map((a) => [a.account_id, a]));
-      const updates = dbAccounts.flatMap((dbAccount) => {
-        const plaidAccount = plaidById.get(dbAccount.id);
-        if (!plaidAccount) return [];
-        return [prisma.accounts.updateMany({
-          where: { id: dbAccount.id, item_id: itemId },
-          data: {
-            name: plaidAccount.name ?? null,
-            official_name: plaidAccount.official_name ?? null,
-            balances: (plaidAccount.balances as any) ?? null
-          }
-        })];
-      });
-      if (updates.length) await prisma.$transaction(updates);
-    } catch (acctErr: any) {
-      logger.log("error", `account refresh after item update failed: ${plaidCode(acctErr)}`);
-    }
+    const plaidAccounts = (await plaid.accountsGet({ access_token: item.access_token })).data.accounts;
+    const synced = await syncItemAccounts(prisma, user.id, itemId, plaidAccounts);
 
     logger.log("info", `item update completed for ${itemId}`);
-    res.json({ success: true, item_id: itemId });
+    res.json({ success: true, item_id: itemId, ...synced });
   } catch (e: any) {
     logger.log("error", `item update complete failed: ${plaidCode(e)}`);
     const code = e?.response?.data?.error_code;
