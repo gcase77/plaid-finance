@@ -102,7 +102,7 @@ export default function MainPage() {
   const [session, setSession] = useState<Session | null>(null);
   const userId = session?.user?.id ?? null;
   const token = session?.access_token ?? null;
-  const { items, accountsByItem, loadingItems, loadItems, linkBank, deleteItem, refreshItemAccounts } = usePlaidData(userId, token);
+  const { items, accountsByItem, loadingItems, loadItems, linkBank, updateItem, deleteItem, refreshItemAccounts } = usePlaidData(userId, token);
   const { canAddBank } = useEntitlements(token);
 
   const [showHistoryPicker, setShowHistoryPicker] = useState(false);
@@ -261,11 +261,22 @@ export default function MainPage() {
                     </button>
                   </div>
                   <div className="row-flex gap-2">
+                    <button className="btn ghost btn-sm" title="Update bank connection" disabled={busyId === item.id} onClick={async () => {
+                      setBusyId(item.id);
+                      const r = await updateItem(item.id, {
+                        onSuccess: () => setFlash({ tone: "info", text: `Updated connection for ${label}.` }),
+                        onFailure: (text) => setFlash({ tone: "warning", text })
+                      });
+                      setBusyId(null);
+                      if (!r.ok) setFlash({ tone: "warning", text: r.paymentRequired ? "Payment required" : r.error });
+                    }}>
+                      Update
+                    </button>
                     <button className="btn ghost btn-sm btn-icon" title="Refresh balances" disabled={busyId === item.id} onClick={async () => {
                       setBusyId(item.id);
                       const r = await refreshItemAccounts(item.id);
                       setBusyId(null);
-                      if (r.ok === false) setFlash({ tone: "warning", text: r.error });
+                      if (r.ok === false) setFlash({ tone: "warning", text: r.code === "ITEM_LOGIN_REQUIRED" ? `${label} needs to be updated. Click Update to reconnect.` : r.error });
                       else setFlash({ tone: "info", text: `Refreshed ${r.updatedAccounts} account${r.updatedAccounts !== 1 ? "s" : ""} for ${label}.` });
                     }}>
                       {busyId === item.id ? <span className="spinner" /> : "↻"}

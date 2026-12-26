@@ -72,6 +72,13 @@ router.post("/:itemId/accounts/refresh", async (req, res) => {
 
     return res.json({ success: true, item_id: itemId, updated_accounts: updated });
   } catch (e: any) {
+    const code = e?.response?.data?.error_code;
+    if (code === "ITEM_LOGIN_REQUIRED") {
+      return res.status(409).json({
+        error: "This bank connection needs to be updated",
+        code
+      });
+    }
     return res.status(500).json({ error: e.response?.data?.error_message || e.message });
   }
 });

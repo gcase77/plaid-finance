@@ -10,10 +10,38 @@ import type { ServerRequest } from "../middleware/auth";
 
 const router = express.Router();
 
+const plaidError = (e: any) => e?.response?.data?.error_message || e.message;
+const plaidCode = (e: any) => e?.response?.data?.error_code || e?.message;
+
+const linkBase = (userId: string) => {
+  const req: any = {
+    user: { client_user_id: userId },
+    client_name: "Funds ^ Up",
+    language: "en",
+    country_codes: ["US"]
+  };
+  if (process.env.PLAID_REDIRECT_URI) req.redirect_uri = process.env.PLAID_REDIRECT_URI;
+  return req;
+};
+
 router.post("/link/token", async (req, res) => {
   try {
     const { user, prisma } = req as unknown as ServerRequest;
     const userId = user.id;
+    const itemId = typeof req.body?.itemId === "string" ? req.body.itemId.trim() : "";
+
+    if (itemId) {
+      const item = await prisma.items.findFirst({
+        where: { id: itemId },
+        select: { access_token: true }
+      });
+      if (!item) return res.status(404).json({ error: "Item not found" });
+      if (!item.access_token) return res.status(400).json({ error: "Item access token not found" });
+      const { data } = await plaid.linkTokenCreate({ ...linkBase(userId), access_token: item.access_token });
+      logger.log("info", `update-mode link token created for item ${itemId}`);
+      return res.json(data);
+    }
+
     const entitlements = await getEntitlements(prisma, userId);
     if (!entitlements.can_add_bank) {
       return res.status(403).json(paymentRequiredPayload("add_bank"));
@@ -22,21 +50,89 @@ router.post("/link/token", async (req, res) => {
     const daysRequested = Number.isFinite(requestedDays)
       ? Math.min(730, Math.max(1, Math.floor(requestedDays)))
       : 730;
-    const linkTokenRequest: any = {
-      user: { client_user_id: userId },
+    const { data } = await plaid.linkTokenCreate({
+      ...linkBase(userId),
       products: ["transactions"],
-      client_name: "Funds ^ Up",
-      language: "en",
-      country_codes: ["US"],
       transactions: { days_requested: daysRequested }
-    };
-    if (process.env.PLAID_REDIRECT_URI) linkTokenRequest.redirect_uri = process.env.PLAID_REDIRECT_URI;
-    const { data } = await plaid.linkTokenCreate(linkTokenRequest);
+    });
     logger.log("info", `link token created (${daysRequested} days requested)`);
     res.json(data);
   } catch (e: any) {
-    logger.log("error", `link token creation failed: ${e?.response?.data?.error_code || e?.message}`);
-    res.status(500).json({ error: e.response?.data?.error_message || e.message });
+    logger.log("error", `link token creation failed: ${plaidCode(e)}`);
+    res.status(500).json({ error: plaidError(e) });
+  }
+});
+
+router.post("/link/update/complete", async (req, res) => {
+  try {
+    const { prisma } = req as unknown as ServerRequest;
+    const itemId = typeof req.body?.itemId === "string" ? req.body.itemId.trim() : "";
+    if (!itemId) return res.status(400).json({ error: "itemId required" });
+
+    const item = await prisma.items.findFirst({
+      where: { id: itemId },
+      select: { access_token: true, institution_id: true }
+    });
+    if (!item) return res.status(404).json({ error: "Item not found" });
+    if (!item.access_token) return res.status(400).json({ error: "Item access token not found" });
+
+    const itemData = (await plaid.itemGet({ access_token: item.access_token })).data.item;
+    if (itemData.error?.error_code === "ITEM_LOGIN_REQUIRED") {
+      return res.status(409).json({
+        error: "Bank connection still needs to be updated",
+        code: "ITEM_LOGIN_REQUIRED"
+      });
+    }
+
+    const institution = await getInstitutionMetadata(itemData.institution_id ?? item.institution_id);
+    await prisma.items.update({
+      where: { id: itemId },
+      data: {
+        institution_id: itemData.institution_id ?? item.institution_id,
+        institution_name: itemData.institution_name ?? undefined,
+        inst_url: institution?.url ?? undefined,
+        inst_logo: institution?.logo ?? undefined,
+        inst_color: institution?.primary_color ?? undefined,
+        consented_products: itemData.consented_products ?? undefined,
+        consented_data_scopes: itemData.consented_data_scopes ?? undefined,
+        consented_use_cases: itemData.consented_use_cases ?? undefined,
+        consent_expiration_time: itemData.consent_expiration_time ?? null,
+        available_products: itemData.available_products ?? undefined,
+        billed_products: itemData.billed_products ?? undefined,
+        products: itemData.products ?? undefined
+      }
+    });
+
+    try {
+      const plaidAccounts = (await plaid.accountsGet({ access_token: item.access_token })).data.accounts;
+      const dbAccounts = await prisma.accounts.findMany({ where: { item_id: itemId }, select: { id: true } });
+      const plaidById = new Map(plaidAccounts.map((a) => [a.account_id, a]));
+      const updates = dbAccounts.flatMap((dbAccount) => {
+        const plaidAccount = plaidById.get(dbAccount.id);
+        if (!plaidAccount) return [];
+        return [prisma.accounts.updateMany({
+          where: { id: dbAccount.id, item_id: itemId },
+          data: {
+            name: plaidAccount.name ?? null,
+            official_name: plaidAccount.official_name ?? null,
+            balances: (plaidAccount.balances as any) ?? null
+          }
+        })];
+      });
+      if (updates.length) await prisma.$transaction(updates);
+    } catch (acctErr: any) {
+      logger.log("error", `account refresh after item update failed: ${plaidCode(acctErr)}`);
+    }
+
+    logger.log("info", `item update completed for ${itemId}`);
+    res.json({ success: true, item_id: itemId });
+  } catch (e: any) {
+    logger.log("error", `item update complete failed: ${plaidCode(e)}`);
+    const code = e?.response?.data?.error_code;
+    res.status(code === "ITEM_LOGIN_REQUIRED" ? 409 : 500).json({
+      error: plaidError(e),
+      ...(code ? { code } : {})
+    });
   }
 });
 
